@@ -259,9 +259,9 @@ def _summarise_with_llm(
     cat_cols:   List[str]
 ) -> str:
     llm = ChatGroq(
-        model       = "llama-3.3-70b-versatile",
-        temperature = 0,
-        api_key     = os.getenv("GROQ_API_KEY")
+    model       = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
+    temperature = 0,
+    api_key     = os.getenv("GROQ_API_KEY")
     )
 
     data_text = ""
