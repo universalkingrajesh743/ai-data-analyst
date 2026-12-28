@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 import warnings
 warnings.filterwarnings("ignore")
-
+import os
 
 @dataclass
 class ForecastResult:
@@ -311,6 +311,55 @@ def _forecast_with_linear(df: pd.DataFrame, periods: int) -> pd.DataFrame:
 
 # ── Main entry point ──────────────────────────────────────────────────────────
 
+def _forecast_fast(df: pd.DataFrame, periods: int) -> pd.DataFrame:
+    """Lightweight model: linear trend + monthly seasonality. Runs in milliseconds."""
+    df = df.copy()
+    n  = len(df)
+    t  = np.arange(n)
+    y  = df["y"].values.astype(float)
+
+    slope, intercept = np.polyfit(t, y, 1)
+    trend = slope * t + intercept
+
+    months  = df["ds"].dt.month.values
+    season  = {m: 1.0 for m in range(1, 13)}
+    if n >= 24:   # need 2+ years to learn seasonality
+        safe_trend = np.where(np.abs(trend) < 1e-9, 1.0, trend)
+        ratio = y / safe_trend
+        for m in range(1, 13):
+            vals = ratio[months == m]
+            if len(vals):
+                season[m] = float(np.clip(vals.mean(), 0.5, 1.5))
+
+    fitted = trend * np.array([season[m] for m in months])
+    std    = float((y - fitted).std())
+
+    future_dates = pd.date_range(
+        start   = df["ds"].max() + pd.DateOffset(months=1),
+        periods = periods,
+        freq    = "MS"
+    )
+    future_t    = np.arange(n, n + periods)
+    future_pred = (slope * future_t + intercept) * np.array(
+        [season[d.month] for d in future_dates]
+    )
+    future_pred = np.clip(future_pred, 0, None)
+
+    hist = pd.DataFrame({
+        "date":     df["ds"],
+        "forecast": np.clip(fitted, 0, None),
+        "lower":    np.clip(fitted - 1.28 * std, 0, None),
+        "upper":    np.clip(fitted + 1.28 * std, 0, None),
+    })
+    fut = pd.DataFrame({
+        "date":     future_dates,
+        "forecast": future_pred,
+        "lower":    np.clip(future_pred - 1.28 * std, 0, None),
+        "upper":    np.clip(future_pred + 1.28 * std, 0, None),
+    })
+    return pd.concat([hist, fut], ignore_index=True)
+
+
 def run_forecast(
     db_path:      str,
     metric:       str  = "auto",
@@ -378,19 +427,25 @@ def run_forecast(
     historical = df.copy()
 
     # ── Forecast ──────────────────────────────────────────────────────────────
+        engine_choice = os.getenv("FORECAST_ENGINE", "prophet").lower()
+
     try:
-        forecast_df = _forecast_with_prophet(df, periods)
-        model_used  = "Prophet (Facebook)"
-    except Exception:
-        try:
-            forecast_df = _forecast_with_linear(df, periods)
-            model_used  = "Linear trend (fallback)"
-        except Exception as e:
-            return ForecastResult(
-                success=False, metric=metric_label,
-                periods=periods, table=table,
-                error=f"Forecasting failed: {e}"
-            )
+        if engine_choice == "fast":
+            forecast_df = _forecast_fast(df, periods)
+            model_used  = "Trend + seasonality (fast mode)"
+        else:
+            try:
+                forecast_df = _forecast_with_prophet(df, periods)
+                model_used  = "Prophet (Facebook)"
+            except Exception:
+                forecast_df = _forecast_fast(df, periods)
+                model_used  = "Trend + seasonality (fallback)"
+    except Exception as e:
+        return ForecastResult(
+            success=False, metric=metric_label,
+            periods=periods, table=table,
+            error=f"Forecasting failed: {e}"
+        )
 
     last_hist   = historical["ds"].max()
     future_only = forecast_df[forecast_df["date"] > last_hist].copy()

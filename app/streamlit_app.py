@@ -443,7 +443,7 @@ with tab_forecast:
                     params["value_col"] = fc_value_col.strip()
 
                 resp    = requests.get(f"{API_URL}/forecast",
-                                       params=params, timeout=60)
+                                       params=params, timeout=180)
                 fc_data = resp.json()
                 if fc_data.get("success"):
                     st.session_state.forecast_data = fc_data
